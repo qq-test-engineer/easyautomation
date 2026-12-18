@@ -50,6 +50,95 @@ def _owner_handle(handle: int) -> int:
         return 0
 
 
+def _native_handle(control) -> int:
+    try:
+        return int(getattr(control, "NativeWindowHandle", 0) or 0)
+    except Exception:
+        return 0
+
+
+def _owning_window_control(control, limit: int = 64):
+    """Return the top-level WindowControl that contains control, if reachable."""
+    if control is None:
+        return None
+    window_type = uiautomation.ControlType.WindowControl
+    walker = uiautomation.ControlViewWalker
+    node = control
+    for _ in range(limit):
+        try:
+            if node.ControlType == window_type:
+                return node
+            node = walker.GetParent(node)
+        except Exception:
+            return None
+        if node is None:
+            return None
+    return None
+
+
+def _locate_action_control(record: dict, window):
+    try:
+        return scanner.resolve_location(record.get("location") or {}, window=window)
+    except Exception:
+        return None
+
+
+def _enabled_owned_window(window):
+    """Return the single visible enabled dialog of a disabled owner window."""
+    handle = _native_handle(window)
+    if not handle:
+        return None
+    try:
+        process_id = int(getattr(window, "ProcessId", 0) or 0)
+    except Exception:
+        process_id = 0
+    entries = native_windows.enumerate_windows()
+    by_handle = {entry["handle"]: entry for entry in entries}
+    if (by_handle.get(handle) or {}).get("enabled", True):
+        return None
+
+    def owned(entry):
+        owner, seen = entry.get("owner_handle", 0), set()
+        while owner and owner not in seen:
+            if owner == handle:
+                return True
+            seen.add(owner)
+            owner = by_handle.get(owner, {}).get("owner_handle", 0)
+        return False
+
+    candidates = [entry for entry in entries
+                  if entry.get("handle") != handle and entry.get("visible")
+                  and entry.get("enabled")
+                  and (not process_id or entry.get("process_id") == process_id)
+                  and owned(entry)]
+    if len(candidates) != 1:
+        return None
+    return uiautomation.ControlFromHandle(candidates[0]["handle"])
+
+
+def _target_window(record: dict, window):
+    """Prefer the window that really owns the recorded control.
+
+    A modal dialog disables its owner, so activating the window named in the
+    record can never reach the foreground. Use the top-level window around the
+    control when it differs from the record, then fall back to the single
+    enabled dialog that currently owns the disabled record window.
+    """
+    if not isinstance(record, dict):
+        return window
+    owner = _owning_window_control(_locate_action_control(record, window))
+    if owner is not None:
+        owner_handle = _native_handle(owner)
+        if owner_handle and owner_handle != _native_handle(window):
+            try:
+                if owner.IsEnabled:
+                    return owner
+            except Exception:
+                pass
+    dialog = _enabled_owned_window(window)
+    return window if dialog is None else dialog
+
+
 def snapshot_top_level_windows() -> list[dict]:
     """Return a cheap desktop-level window inventory for popup detection."""
     windows = []
@@ -671,6 +760,7 @@ def learn_command_effect(
         uuid4().hex,
     )
     window = scanner._find_window(record)
+    window = _target_window(record, window)
     scanner._activate_window(window)
     time.sleep(0.05)
     progress(f"Capturing before state for {command}")

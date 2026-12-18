@@ -489,8 +489,19 @@ class Controller:
         if uiautomation.GetForegroundWindow() != handle:
             uiautomation.SetForegroundWindow(handle)
             time.sleep(0.005)
-            if uiautomation.GetForegroundWindow() != handle and control is not None:
-                control.SetFocus()
+            if uiautomation.GetForegroundWindow() != handle:
+                # Windows may refuse SetForegroundWindow for a background caller.
+                # Raise the window in z-order without moving, resizing or restoring
+                # it, so a later capture is not blocked by an overlapping window.
+                try:
+                    uiautomation.SetWindowPos(
+                        handle, uiautomation.SWP.HWND_Top, 0, 0, 0, 0,
+                        uiautomation.SWP.SWP_NoSize | uiautomation.SWP.SWP_NoMove
+                        | uiautomation.SWP.SWP_ShowWindow)
+                except Exception:
+                    pass
+                if control is not None:
+                    control.SetFocus()
         deadline = time.monotonic() + 0.5
         while uiautomation.GetForegroundWindow() != handle:
             if time.monotonic() >= deadline:
