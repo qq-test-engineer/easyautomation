@@ -62,17 +62,30 @@ def _owning_window_control(control, limit: int = 64):
     if control is None:
         return None
     window_type = uiautomation.ControlType.WindowControl
-    walker = uiautomation.ControlViewWalker
+
+    def is_window(node):
+        try:
+            return node is not None and node.ControlType == window_type
+        except Exception:
+            return False
+
+    try:
+        top = control.GetTopLevelControl()
+    except Exception:
+        top = None
+    if is_window(top):
+        return top
+
     node = control
     for _ in range(limit):
         try:
-            if node.ControlType == window_type:
-                return node
-            node = walker.GetParent(node)
+            node = node.GetParentControl()
         except Exception:
             return None
         if node is None:
             return None
+        if is_window(node):
+            return node
     return None
 
 
